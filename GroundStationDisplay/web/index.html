@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M.I.A. Ground Station</title>
+<!--
+  Web port of GroundStationDisplay (Dear PyGui). Single file, no external dependencies,
+  so it works offline at a launch site.
+  Serial access uses the Web Serial API: Chrome or Edge only, served from https:// or http://localhost.
+  Run locally:  python -m http.server 8000   (from this folder)  ->  http://localhost:8000
+-->
+<style>
+  :root {
+    --bg: #0f0f10;
+    --panel: #18181b;
+    --panel-border: #2c2c31;
+    --frame: #232328;
+    --text: #e6e6e6;
+    --muted: #a0a0a0;
+    --btn: #2a4a73;
+    --btn-hover: #35609a;
+    --red: #b43232;
+    --red-hover: #dc3c3c;
+    --yellow: #c88c14;
+    --yellow-hover: #f0aa1e;
+    --grey: #464646;
+    --c-green: #00ff00;
+    --c-lime: #b4ff64;
+    --c-cyan: #00ffff;
+    --c-sky: #00c8ff;
+    --c-amber: #ffc800;
+    --c-alert: #ff3232;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.4 "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+    display: flex; flex-direction: column; gap: 6px; padding: 8px;
+    min-height: 640px;
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--panel-border); border-radius: 4px;
+    padding: 8px 10px;
+  }
+  .top { display: flex; gap: 6px; flex-wrap: wrap; }
+  .top > .panel { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
+  #p-cmd { flex: 0 0 auto; }
+  #p-cfg { flex: 0 0 auto; }
+  #p-status { flex: 1 1 320px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .col { display: flex; flex-direction: column; gap: 6px; }
+  button, input[type=text], select {
+    font: inherit; color: var(--text); border: 1px solid transparent; border-radius: 3px;
+    padding: 4px 10px; height: 26px;
+  }
+  input[type=text], select { background: var(--frame); border-color: var(--panel-border); }
+  input[type=text]:focus, select:focus { outline: 1px solid var(--btn-hover); }
+  button { background: var(--btn); cursor: pointer; }
+  button:hover { background: var(--btn-hover); }
+  button:focus-visible { outline: 2px solid var(--c-sky); outline-offset: 1px; }
+  button.red { background: var(--red); } button.red:hover { background: var(--red-hover); }
+  button.yellow { background: var(--yellow); color: #111; font-weight: 700; }
+  button.yellow:hover { background: var(--yellow-hover); }
+  button:disabled, button:disabled:hover { background: var(--grey); color: #828282; cursor: not-allowed; }
+  .big { width: 115px; font-weight: 700; letter-spacing: .5px; }
+  label.chk { display: flex; gap: 6px; align-items: center; cursor: pointer; user-select: none; }
+  .label { color: var(--muted); }
+  .hidden { display: none !important; }
+  .status-grid { display: grid; grid-template-columns: auto auto; gap: 4px 40px; font-size: 14px; }
+
+  .plots {
+    flex: 1 1 auto; min-height: 320px;
+    display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 6px;
+  }
+  .plot { position: relative; padding: 0; overflow: hidden; }
+  .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #inspector { flex: 0 0 auto; }
+  #inspector .head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; flex-wrap: wrap; }
+  #log { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+  .insp { display: flex; gap: 30px; flex-wrap: wrap; }
+  .insp .grp { display: grid; grid-template-columns: auto auto; gap: 0 8px; }
+  .insp .v { color: var(--c-cyan); font-variant-numeric: tabular-nums; min-width: 7ch; }
+
+  .banner { background: #4a1616; border: 1px solid var(--red); padding: 8px 12px; border-radius: 4px; }
+
+  /* Modals */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .modal { background: var(--panel); border: 1px solid #44444c; border-radius: 6px; min-width: 400px; max-width: 92vw; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  .modal h2 { margin: 0; font-size: 13px; font-weight: 600; padding: 8px 12px; background: #24324a; border-radius: 6px 6px 0 0; }
+  .modal .body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  #portList { display: flex; flex-direction: column; gap: 4px; }
+  #portList button { text-align: left; width: 100%; }
+</style>
+</head>
+<body>
+
+<div id="unsupported" class="banner hidden">
+  This browser doesn't support the Web Serial API. Open this page in <b>Chrome</b> or <b>Edge</b>
+  (served from https:// or http://localhost). Demo mode still works.
+</div>
+
+<!-- ======================= CONTROL DECK ======================= -->
+<div class="top">
+  <div class="panel" id="p-cmd">
+    <div>Command Uplink:</div>
+    <div class="row">
+      <input type="text" id="cmd_input" placeholder="Type command..." style="width:150px" autocomplete="off">
+      <button id="btn_send">Send</button>
+      <span style="width:10px"></span>
+      <div class="col">
+        <div class="row">
+          <button id="btn_safety_action" class="yellow big">ARM</button>
+          <button id="btn_critical_action" class="red big" disabled>LAUNCH</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="chk_purge"> <span id="chk_purge_label">Purge on Launch</span></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" id="p-cfg">
+    <div class="row">
+      <span>Dashboard View:</span>
+      <span id="txt_pause_indicator" class="hidden" style="color:var(--c-alert)">[STREAM PAUSED]</span>
+      <span style="flex:1; min-width:30px"></span>
+      <span id="txt_active_port" style="color:var(--c-amber)">Port: UNINITIALIZED</span>
+    </div>
+    <div class="row">
+      <div class="col">
+        <div class="row">
+          <select id="sel_window" style="width:140px">
+            <option value="0">Show All Data</option>
+            <option value="5">5 seconds</option>
+            <option value="10">10 seconds</option>
+            <option value="15">15 seconds</option>
+            <option value="30">30 seconds</option>
+            <option value="60">60 seconds</option>
+          </select>
+          <button id="btn_reset" class="red">Reset</button>
+        </div>
+        <div class="row">
+          <button id="btn_pause" style="width:130px">Pause Stream</button>
+          <button id="btn_save" style="width:115px">Save Flight</button>
+        </div>
+      </div>
+      <span style="width:20px"></span>
+      <button id="btn_change_port" style="height:36px; width:110px">Change Port</button>
+    </div>
+  </div>
+
+  <div class="panel" id="p-status">
+    <div class="status-grid">
+      <span id="txt_tx_mode" style="color:var(--c-green)">Flight Computer(TX) Mode: UNKNOWN</span>
+      <span id="txt_rssi" style="color:var(--c-sky)">RSSI: 0 dBm</span>
+      <span id="txt_rx_mode" style="color:var(--c-lime)">Ground Station(RX) Mode: UNKNOWN</span>
+      <span id="txt_snr" style="color:var(--c-amber)">SNR: 0 dB</span>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= PLOTS ======================= -->
+<div class="plots">
+  <div class="panel plot"><canvas id="plot_pos"></canvas></div>
+  <div class="panel plot"><canvas id="plot_acc"></canvas></div>
+  <div class="panel plot"><canvas id="plot_ori"></canvas></div>
+  <div class="panel plot"><canvas id="plot_alt"></canvas></div>
+</div>
+
+<!-- ======================= INSPECTOR ======================= -->
+<div class="panel" id="inspector">
+  <div class="head">
+    <span style="color:var(--c-amber)">LATEST TELEMETRY PACKET STREAM INSPECTOR</span>
+    <span id="log"></span>
+  </div>
+  <div class="insp">
+    <div class="grp">
+      <span class="label">X Pos:</span><span class="v" id="btm_pos_x">0.00</span>
+      <span class="label">Y Pos:</span><span class="v" id="btm_pos_y">0.00</span>
+      <span class="label">Z Pos:</span><span class="v" id="btm_pos_z">0.00</span>
+    </div>
+    <div class="grp">
+      <span class="label">X Vel:</span><span class="v" id="btm_vel_x">0.00</span>
+      <span class="label">Y Vel:</span><span class="v" id="btm_vel_y">0.00</span>
+      <span class="label">Z Vel:</span><span class="v" id="btm_vel_z">0.00</span>
+    </div>
+    <div class="grp">
+      <span class="label">X Acc:</span><span class="v" id="btm_acc_x">0.00</span>
+      <span class="label">Y Acc:</span><span class="v" id="btm_acc_y">0.00</span>
+      <span class="label">Z Acc:</span><span class="v" id="btm_acc_z">0.00</span>
+    </div>
+    <div class="grp">
+      <span class="label">Pitch:</span><span class="v" id="btm_pitch">0.00</span>
+      <span class="label">Roll:</span><span class="v" id="btm_roll">0.00</span>
+      <span class="label">Yaw:</span><span class="v" id="btm_yaw">0.00</span>
+    </div>
+    <div class="grp">
+      <span class="label">Altitude:</span><span class="v" id="btm_alt" style="color:var(--c-amber)">0.00 m</span>
+      <span class="label">Temperature:</span><span class="v" id="btm_temp" style="color:var(--c-amber)">0.00 C</span>
+    </div>
+    <div class="grp">
+      <span class="label">FC (TX) Mode:</span><span class="v" id="btm_tx_mode" style="color:var(--c-green)">UNKNOWN</span>
+      <span class="label">GS (RX) Mode:</span><span class="v" id="btm_rx_mode" style="color:var(--c-lime)">UNKNOWN</span>
+    </div>
+    <div class="grp">
+      <span class="label">RSSI:</span><span class="v" id="btm_rssi" style="color:var(--c-sky)">0 dBm</span>
+      <span class="label">SNR:</span><span class="v" id="btm_snr" style="color:var(--c-amber)">0.0 dB</span>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= MODALS ======================= -->
+<div class="overlay hidden" id="confirm_modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm_title">
+    <h2 id="confirm_title">Safety Execution Confirmation</h2>
+    <div class="body">
+      <div style="color:var(--c-amber)">Are you sure you want to execute this command?</div>
+      <div id="txt_confirm_payload" style="color:var(--c-cyan)">Payload: ''</div>
+      <div id="txt_confirm_warn" class="hidden" style="color:var(--c-alert)">Not connected: nothing will be sent.</div>
+      <div class="row">
+        <button id="btn_confirm" class="red" style="width:150px">Confirm &amp; Send</button>
+        <button id="btn_cancel" style="width:100px">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="port_modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="port_title">
+    <h2 id="port_title">Hardware Interface Configuration</h2>
+    <div class="body">
+      <div style="color:var(--c-amber)">Select Hardware Interface Connection:</div>
+      <div id="portList"></div>
+      <div class="row">
+        <button id="btn_pick_port" style="width:170px">Select Serial Port…</button>
+        <label class="row"><span class="label">Baud</span>
+          <select id="sel_baud">
+            <option>9600</option><option>57600</option><option selected>115200</option><option>230400</option><option>460800</option><option>921600</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <button id="btn_demo" style="width:170px">Demo Mode (simulated)</button>
+        <button id="btn_port_close" style="width:100px">Close</button>
+      </div>
+      <div id="popup_error_msg" style="color:var(--c-alert)"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+// ============================================================
+// CONFIG / STATE  (mirrors config.py)
+// ============================================================
+const MAX_HISTORY_SEC = 60;
+const KEYS = ["pos_x","pos_y","pos_z","vel_x","vel_y","vel_z","acc_x","acc_y","acc_z","pitch","roll","yaw","alt","temp"];
+const now = () => Date.now() / 1000;
+
+const S = {
+  startTime: now(),
+  launchTime: null,
+  selectedWindow: 0,
+  paused: false,
+  staged: "",
+  hist: { time: [] },
+  status: { tx_mode: "UNKNOWN", rx_mode: "UNKNOWN", raw_tx_mode: "0", rssi: 0, snr: 0 },
+  dirty: true,
+};
+KEYS.forEach(k => S.hist[k] = []);
+
+const TX_MODES = {
+  "0": "IDLE (Bidirectional)",
+  "1": "ARMED (Bidirectional)",
+  "2": "POWERED ASCENT (Unidirectional)",
+  "3": "COASTING (Unidirectional)",
+  "4": "DESCENT (Unidirectional)",
+  "5": "RECOVERY (Unidirectional)",
+};
+const RX_MODES = { "0": "BIDIRECTIONAL", "1": "UNIDIRECTIONAL" };
+
+const $ = id => document.getElementById(id);
+function log(msg) { $("log").textContent = msg; console.log(msg); }
+
+// ============================================================
+// TELEMETRY PARSER  (mirrors serial_worker.py)
+// ============================================================
+function handleLine(line) {
+  line = line.trim();
+  if (!line || S.paused) return;
+  const parts = line.split(",");
+  if (parts.length < 18) return;
+
+  const nums = parts.slice(0, 14).map(Number);
+  if (nums.some(Number.isNaN)) return;
+  const rssi = parseInt(parts[16], 10), snr = parseFloat(parts[17]);
+  if (Number.isNaN(rssi) || Number.isNaN(snr)) return;
+
+  const t = now() - (S.launchTime !== null ? S.launchTime : S.startTime);
+  const rawTx = parts[14].trim(), rawRx = parts[15].trim();
+  const txStr = TX_MODES[rawTx] || `UNKNOWN (${rawTx})`;
+  const rxStr = RX_MODES[rawRx] || `UNKNOWN (${rawRx})`;
+
+  S.hist.time.push(t);
+  KEYS.forEach((k, i) => S.hist[k].push(nums[i]));
+  Object.assign(S.status, { tx_mode: txStr, rx_mode: rxStr, raw_tx_mode: rawTx, rssi, snr });
+
+  KEYS.forEach((k, i) => $("btm_" + k).textContent = parts[i].trim() + (k === "alt" ? " m" : k === "temp" ? " C" : ""));
+  $("btm_tx_mode").textContent = txStr;
+  $("btm_rx_mode").textContent = rxStr;
+  $("btm_rssi").textContent = parts[16].trim() + " dBm";
+  $("btm_snr").textContent = parts[17].trim() + " dB";
+
+  while (S.hist.time.length && t - S.hist.time[0] > MAX_HISTORY_SEC) {
+    for (const k in S.hist) S.hist[k].shift();
+  }
+  S.dirty = true;
+}
+
+// ============================================================
+// LINK LAYER: Web Serial port or demo simulator
+// ============================================================
+const link = {
+  kind: null,        // "serial" | "demo" | null
+  port: null, reader: null, keepReading: false, closed: null,
+  sim: null,
+  label: "",
+  get open() { return this.kind !== null; },
+
+  async openSerial(port, baud) {
+    await this.close();
+    await port.open({ baudRate: baud });
+    this.kind = "serial"; this.port = port; this.keepReading = true;
+    this.label = portLabel(port);
+    this.closed = this.readLoop();
+  },
+
+  async readLoop() {
+    const decoder = new TextDecoder();
+    let buf = "";
+    while (this.port && this.port.readable && this.keepReading) {
+      this.reader = this.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            handleLine(buf.slice(0, nl));
+            buf = buf.slice(nl + 1);
+          }
+          if (buf.length > 4096) buf = "";   // runaway line with no newline
+        }
+      } catch (e) {
+        if (this.keepReading) log(`Serial read error: ${e.message}`);
+      } finally {
+        this.reader.releaseLock();
+        this.reader = null;
+      }
+    }
+  },
+
+  openDemo() {
+    this.kind = "demo"; this.label = "DEMO (simulated)";
+    this.sim = new FlightSim(handleLine);
+  },
+
+  async write(text) {
+    if (this.kind === "serial") {
+      const w = this.port.writable.getWriter();
+      try { await w.write(new TextEncoder().encode(text + "\n")); }
+      finally { w.releaseLock(); }
+    } else if (this.kind === "demo") {
+      this.sim.command(text);
+    }
+  },
+
+  async close() {
+    if (this.kind === "demo") { this.sim.stop(); this.sim = null; }
+    if (this.kind === "serial") {
+      this.keepReading = false;
+      try { if (this.reader) await this.reader.cancel(); } catch {}
+      try { await this.closed; } catch {}
+      try { await this.port.close(); } catch {}
+      this.port = null;
+    }
+    this.kind = null; this.label = "";
+  },
+};
+
+function portLabel(port) {
+  const i = port.getInfo ? port.getInfo() : {};
+  if (i.usbVendorId === undefined) return "Serial port";
+  const hex = n => n.toString(16).toUpperCase().padStart(4, "0");
+  const name = i.usbVendorId === 0x2E8A ? "Raspberry Pi Pico" : "USB serial";
+  return `${name} (${hex(i.usbVendorId)}:${hex(i.usbProductId)})`;
+}
+
+// Simulated flight computer: emits the same 18-field CSV at 20 Hz and reacts to arm/disarm/launch/reset.
+class FlightSim {
+  constructor(emit) {
+    this.emit = emit; this.mode = 0; this.alt = 0; this.vz = 0; this.az = 0;
+    this.x = 0; this.y = 0; this.tLaunch = 0; this.t = 0;
+    this.timer = setInterval(() => this.step(0.05), 50);
+  }
+  command(cmd) {
+    const c = cmd.trim().toLowerCase();
+    if (c === "arm" && this.mode === 0) this.mode = 1;
+    else if (c === "disarm" && this.mode === 1) this.mode = 0;
+    else if (c === "launch" && this.mode === 1) { this.mode = 2; this.tLaunch = this.t; }
+    else if (c === "reset") { this.mode = 0; this.alt = this.vz = this.x = this.y = 0; }
+  }
+  step(dt) {
+    this.t += dt;
+    const n = s => (Math.random() - 0.5) * 2 * s;
+    const g = 9.81;
+    if (this.mode === 2) {
+      this.az = 50 - g;
+      if (this.t - this.tLaunch > 2.0) this.mode = 3;
+    } else if (this.mode === 3) {
+      this.az = -g - 0.002 * this.vz * Math.abs(this.vz);
+      if (this.vz <= 0) this.mode = 4;
+    } else if (this.mode === 4) {
+      this.az = (-12 - this.vz) * 2;          // chute: relax to -12 m/s
+      if (this.alt <= 0) { this.mode = 5; this.alt = 0; this.vz = 0; this.az = 0; }
+    } else {
+      this.az = 0; this.vz = 0;
+    }
+    if (this.mode >= 2 && this.mode <= 4) {
+      this.vz += this.az * dt; this.alt = Math.max(0, this.alt + this.vz * dt);
+      this.x += 1.5 * dt; this.y += 0.6 * dt;
+    }
+    const flying = this.mode >= 2 && this.mode <= 4;
+    const spin = flying ? this.t * 40 : 0;
+    const f = v => v.toFixed(2);
+    const fields = [
+      f(this.x), f(this.y), f(this.alt),
+      f(flying ? 1.5 : 0), f(flying ? 0.6 : 0), f(this.vz),
+      f(n(0.3)), f(n(0.3)), f(this.az + g + n(0.5)),
+      f(flying ? 88 + n(2) : 90 + n(0.2)), f(n(flying ? 4 : 0.2)), f(((spin % 360) + 360) % 360),
+      f(this.alt + n(0.3)), f(24 - this.alt * 0.0065 + n(0.05)),
+      String(this.mode), this.mode >= 2 ? "1" : "0",
+      String(Math.round(-55 - this.alt / 40 + n(2))), f(9 - this.alt / 400 + n(0.5)),
+    ];
+    this.emit(fields.join(","));
+  }
+  stop() { clearInterval(this.timer); }
+}
+
+// ============================================================
+// COMMAND UPLINK / INTERLOCKS  (mirrors ui_callbacks.py)
+// ============================================================
+function isUnidirectional() {
+  return S.status.tx_mode.includes("Unidirectional") || S.status.rx_mode === "UNIDIRECTIONAL";
+}
+
+function stage(cmd, payloadText) {
+  S.staged = cmd;
+  $("txt_confirm_payload").textContent = payloadText;
+  $("txt_confirm_warn").classList.toggle("hidden", link.open);
+  $("btn_confirm").disabled = !link.open;
+  $("confirm_modal").classList.remove("hidden");
+  $("btn_cancel").focus();   // default focus on Cancel, so a stray Enter never launches
+}
+
+function triggerManualSend() {
+  const cmd = $("cmd_input").value;
+  if (!cmd) return;
+  stage(cmd, `Payload: '${cmd}'`);
+}
+function triggerSafety() {
+  if (S.status.raw_tx_mode === "1") stage("disarm", "Payload: 'disarm' [SAFETY INTERLOCK]");
+  else stage("arm", "Payload: 'arm' [SAFETY INTERLOCK]");
+}
+function triggerCritical() {
+  if (isUnidirectional()) stage("reset", "Payload: 'reset' [HARDWARE OVERRIDE]");
+  else stage("launch", "Payload: 'launch' [CRITICAL EVENT]");
+}
+
+async function confirmExecution() {
+  const cmd = S.staged;
+  closeConfirm();
+  if (!link.open || !cmd) return;
+
+  if (cmd.trim().toLowerCase() === "launch") {
+    const nowUnix = now();
+    S.launchTime = nowUnix;
+    if ($("chk_purge").checked) {
+      for (const k in S.hist) S.hist[k].length = 0;
+      log("Launch confirmed: purged historical telemetry buffers.");
+    } else {
+      const delta = nowUnix - S.startTime;
+      S.hist.time = S.hist.time.map(t => t - delta);
+      log("Launch confirmed: shifted historical timeline relative to T-0.");
+    }
+    S.dirty = true;
+  }
+  try {
+    await link.write(cmd);
+    log(`Uplink transmitted: ${cmd}`);
+    if (!["launch", "reset", "arm", "disarm"].includes(cmd)) $("cmd_input").value = "";
+  } catch (e) {
+    log(`Uplink FAILED: ${e.message}`);
+  }
+}
+function closeConfirm() {
+  S.staged = "";
+  $("confirm_modal").classList.add("hidden");
+}
+
+function resetData() {
+  S.startTime = now();
+  S.launchTime = null;
+  for (const k in S.hist) S.hist[k].length = 0;
+  KEYS.forEach(k => $("btm_" + k).textContent = "0.00" + (k === "alt" ? " m" : k === "temp" ? " C" : ""));
+  ["tx_mode", "rx_mode"].forEach(k => $("btm_" + k).textContent = "UNKNOWN");
+  $("btm_rssi").textContent = "UNKNOWN"; $("btm_snr").textContent = "UNKNOWN";
+  S.dirty = true;
+  log("Telemetry buffers and timeline anchors flushed.");
+}
+
+function togglePause() {
+  S.paused = !S.paused;
+  $("btn_pause").textContent = S.paused ? "Resume Stream" : "Pause Stream";
+  $("txt_pause_indicator").classList.toggle("hidden", !S.paused);
+}
+
+function exportCsv() {
+  const h = S.hist;
+  if (!h.time.length) { log("Export aborted: telemetry buffer is empty."); return; }
+  const headers = ["Relative_Time_Sec","Pos_X","Pos_Y","Pos_Z","Vel_X","Vel_Y","Vel_Z","Acc_X","Acc_Y","Acc_Z","Pitch","Roll","Yaw","Altitude","Temperature"];
+  const rows = [headers.join(",")];
+  for (let i = 0; i < h.time.length; i++) rows.push([h.time[i], ...KEYS.map(k => h[k][i])].join(","));
+  const blob = new Blob([rows.join("\r\n") + "\r\n"], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `flight_telemetry_dump_${Math.floor(now())}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  log(`Exported ${h.time.length} rows to ${a.download}`);
+}
+
+// ============================================================
+// PORT MODAL
+// ============================================================
+const hasSerial = "serial" in navigator;
+
+async function openPortModal() {
+  await link.close();
+  $("txt_active_port").textContent = "Port: DISCONNECTED";
+  $("popup_error_msg").textContent = "";
+  await refreshPortList();
+  $("port_modal").classList.remove("hidden");
+}
+function closePortModal() { $("port_modal").classList.add("hidden"); }
+
+async function refreshPortList() {
+  const list = $("portList");
+  list.innerHTML = "";
+  if (!hasSerial) { $("btn_pick_port").disabled = true; return; }
+  const ports = await navigator.serial.getPorts();
+  if (ports.length) {
+    const lbl = document.createElement("div");
+    lbl.className = "label"; lbl.textContent = "Previously allowed:";
+    list.appendChild(lbl);
+  }
+  ports.forEach(p => {
+    const b = document.createElement("button");
+    b.textContent = portLabel(p);
+    b.onclick = () => connectPort(p);
+    list.appendChild(b);
+  });
+}
+
+async function connectPort(port) {
+  try {
+    await link.openSerial(port, Number($("sel_baud").value));
+    S.startTime = now();
+    $("txt_active_port").textContent = `Port: ${link.label}`;
+    closePortModal();
+    log(`Attached to ${link.label} @ ${$("sel_baud").value} baud`);
+  } catch (e) {
+    $("popup_error_msg").textContent = `Connection Failed: ${e.message}`;
+  }
+}
+
+async function pickPort() {
+  try {
+    const port = await navigator.serial.requestPort();
+    await connectPort(port);
+  } catch (e) {
+    if (e.name !== "NotFoundError") $("popup_error_msg").textContent = `Connection Failed: ${e.message}`;
+  }
+}
+
+function startDemo() {
+  link.openDemo();
+  S.startTime = now();
+  $("txt_active_port").textContent = `Port: ${link.label}`;
+  closePortModal();
+  log("Demo mode: simulated flight computer. Try ARM, then LAUNCH.");
+}
+
+if (hasSerial) {
+  navigator.serial.addEventListener("disconnect", e => {
+    if (link.kind === "serial" && e.target === link.port) {
+      link.close();
+      $("txt_active_port").textContent = "Port: DISCONNECTED (device removed)";
+      log("Serial device disconnected.");
+    }
+  });
+}
+
+// ============================================================
+// PLOTTING  (canvas, padded autoscale like apply_padded_autoscale)
+// ============================================================
+const COLORS = ["#4C72B0", "#DD8452", "#55A868"];   // ImPlot "Deep" colormap
+const PLOTS = [
+  { id: "plot_pos", title: "Live Position Profile", y: "Position (m)",  series: [["pos_x","X Pos"],["pos_y","Y Pos"],["pos_z","Z Pos"]] },
+  { id: "plot_acc", title: "Linear Acceleration",   y: "Acc (m/s²)",   series: [["acc_x","X Acc"],["acc_y","Y Acc"],["acc_z","Z Acc"]] },
+  { id: "plot_ori", title: "Attitude Angles",       y: "Degrees (°)",  series: [["pitch","Pitch"],["roll","Roll"],["yaw","Yaw"]] },
+  { id: "plot_alt", title: "Altitude Profile",      y: "Altitude (m)", series: [["alt","Altitude"]] },
+];
+
+function niceTicks(min, max, target) {
+  const span = max - min;
+  let step = Math.pow(10, Math.floor(Math.log10(span / target)));
+  const err = span / target / step;
+  if (err >= 7.5) step *= 10; else if (err >= 3.5) step *= 5; else if (err >= 1.5) step *= 2;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) ticks.push(v);
+  const dec = Math.max(0, -Math.floor(Math.log10(step)));
+  return { ticks, dec };
+}
+
+function paddedRange(arrays, from) {
+  let lo = Infinity, hi = -Infinity;
+  for (const a of arrays) for (let i = from; i < a.length; i++) { if (a[i] < lo) lo = a[i]; if (a[i] > hi) hi = a[i]; }
+  if (lo === Infinity) return [0, 1];
+  const r = hi - lo;
+  const pad = r === 0 ? (lo === 0 ? 1 : Math.abs(lo) * 0.1) : r * 0.1;
+  return [lo - pad, hi + pad];
+}
+
+function drawPlot(cfg, from, xmin, xmax, xLabel) {
+  const cv = $(cfg.id);
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.font = "12px Consolas, Menlo, monospace";
+
+  const L = 64, R = 14, T = 26, B = 40;
+  const pw = W - L - R, ph = H - T - B;
+  if (pw < 20 || ph < 20) return;
+
+  const [ymin, ymax] = paddedRange(cfg.series.map(([k]) => S.hist[k]), from);
+  if (xmax <= xmin) xmax = xmin + 1;
+  const X = v => L + (v - xmin) / (xmax - xmin) * pw;
+  const Y = v => T + ph - (v - ymin) / (ymax - ymin) * ph;
+
+  // title
+  ctx.fillStyle = "#e6e6e6"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(cfg.title, W / 2, 13);
+
+  // frame + grid
+  ctx.fillStyle = "#121214"; ctx.fillRect(L, T, pw, ph);
+  ctx.strokeStyle = "#2a2a30"; ctx.lineWidth = 1;
+  ctx.fillStyle = "#a0a0a0";
+  const xt = niceTicks(xmin, xmax, Math.max(2, pw / 90));
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const v of xt.ticks) {
+    const px = Math.round(X(v)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
+    ctx.fillText(v.toFixed(xt.dec), px, T + ph + 4);
+  }
+  const yt = niceTicks(ymin, ymax, Math.max(2, ph / 45));
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const v of yt.ticks) {
+    const py = Math.round(Y(v)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
+    ctx.fillText(v.toFixed(yt.dec), L - 6, py);
+  }
+  ctx.strokeStyle = "#44444c"; ctx.strokeRect(L + 0.5, T + 0.5, pw - 1, ph - 1);
+
+  // axis labels
+  ctx.fillStyle = "#c8c8c8"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+  ctx.fillText(xLabel, L + pw / 2, H - 4);
+  ctx.save(); ctx.translate(13, T + ph / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textBaseline = "middle"; ctx.fillText(cfg.y, 0, 0); ctx.restore();
+
+  // series
+  ctx.save();
+  ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  ctx.lineWidth = 1.5; ctx.lineJoin = "round";
+  const t = S.hist.time;
+  cfg.series.forEach(([k], si) => {
+    const d = S.hist[k];
+    if (t.length - from < 1) return;
+    ctx.strokeStyle = COLORS[si];
+    ctx.beginPath();
+    for (let i = from; i < t.length; i++) {
+      const px = X(t[i]), py = Y(d[i]);
+      i === from ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  });
+  ctx.restore();
+
+  // legend
+  ctx.font = "12px Consolas, Menlo, monospace";
+  const lw = Math.max(...cfg.series.map(([, n]) => ctx.measureText(n).width)) + 30;
+  const lh = cfg.series.length * 16 + 8;
+  ctx.fillStyle = "rgba(24,24,27,.85)"; ctx.fillRect(L + 8, T + 8, lw, lh);
+  ctx.strokeStyle = "#44444c"; ctx.strokeRect(L + 8.5, T + 8.5, lw - 1, lh - 1);
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  cfg.series.forEach(([, name], si) => {
+    const yy = T + 8 + 12 + si * 16;
+    ctx.fillStyle = COLORS[si]; ctx.fillRect(L + 15, yy - 5, 12, 10);
+    ctx.fillStyle = "#e6e6e6"; ctx.fillText(name, L + 33, yy);
+  });
+}
+
+// ============================================================
+// FRAME LOOP  (mirrors update_gui_frame)
+// ============================================================
+let lastUiKey = "";
+function frame() {
+  const st = S.status;
+  const uni = isUnidirectional();
+  const armed = st.raw_tx_mode === "1";
+  const uiKey = [st.tx_mode, st.rx_mode, st.raw_tx_mode, st.rssi, st.snr].join("|");
+  if (uiKey !== lastUiKey) {
+    lastUiKey = uiKey;
+    $("txt_tx_mode").textContent = `Flight Computer(TX) Mode: ${st.tx_mode}`;
+    $("txt_rx_mode").textContent = `Ground Station(RX) Mode: ${st.rx_mode}`;
+    $("txt_rssi").textContent = `RSSI: ${st.rssi} dBm`;
+    $("txt_snr").textContent = `SNR: ${st.snr} dB`;
+    $("btn_safety_action").textContent = armed ? "DISARM" : "ARM";
+    const crit = $("btn_critical_action");
+    if (uni) {
+      crit.textContent = "RESET"; crit.disabled = false;
+      $("chk_purge_label").textContent = "Purge on Reset";
+    } else {
+      crit.textContent = "LAUNCH"; crit.disabled = !armed;
+      $("chk_purge_label").textContent = "Purge on Launch";
+    }
+  }
+
+  if (S.dirty) {
+    S.dirty = false;
+    const t = S.hist.time;
+    let from = 0, xmin = 0, xmax = 1;
+    if (t.length) {
+      const latest = t[t.length - 1];
+      if (S.selectedWindow > 0) {
+        const cutoff = latest - S.selectedWindow;
+        let lo = 0, hi = t.length - 1;            // binary search first t >= cutoff
+        while (lo < hi) { const m = (lo + hi) >> 1; t[m] >= cutoff ? hi = m : lo = m + 1; }
+        from = lo;
+      }
+      xmin = t[from]; xmax = latest;
+    }
+    const xLabel = S.launchTime !== null ? "Time Relative to T-0 Event (Seconds)" : "Elapsed Connection Time (Seconds)";
+    PLOTS.forEach(p => drawPlot(p, from, xmin, xmax, xLabel));
+  }
+  requestAnimationFrame(frame);
+}
+
+// ============================================================
+// WIRING
+// ============================================================
+$("btn_send").onclick = triggerManualSend;
+$("cmd_input").addEventListener("keydown", e => { if (e.key === "Enter") triggerManualSend(); });
+$("btn_safety_action").onclick = triggerSafety;
+$("btn_critical_action").onclick = triggerCritical;
+$("btn_confirm").onclick = confirmExecution;
+$("btn_cancel").onclick = closeConfirm;
+$("btn_reset").onclick = resetData;
+$("btn_pause").onclick = togglePause;
+$("btn_save").onclick = exportCsv;
+$("btn_change_port").onclick = openPortModal;
+$("sel_window").onchange = e => { S.selectedWindow = Number(e.target.value); S.dirty = true; };
+$("btn_pick_port").onclick = pickPort;
+$("btn_demo").onclick = startDemo;
+$("btn_port_close").onclick = closePortModal;
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (!$("confirm_modal").classList.contains("hidden")) closeConfirm();
+  else if (!$("port_modal").classList.contains("hidden")) closePortModal();
+});
+window.addEventListener("resize", () => S.dirty = true);
+window.addEventListener("beforeunload", e => {
+  if (link.open && S.hist.time.length) { e.preventDefault(); e.returnValue = ""; }
+});
+
+if (!hasSerial) $("unsupported").classList.remove("hidden");
+openPortModal();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
